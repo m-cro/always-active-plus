@@ -16,7 +16,7 @@ let sortDirection = 1;
 const injectionDefaults = {
   enabled: true,
   keyboard: true,
-  blockedKeys: ['AltGraph'],
+  blockedKeys: ['AltLeft', 'MetaLeft', 'Meta+Shift', 'Shift@Alt', 'Shift@Alt+Shift', 'Shift@none', 'Shift@Meta'],
   blockedKeyStates: [],
   blockedEvents: []
 };

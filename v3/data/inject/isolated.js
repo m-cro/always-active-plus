@@ -35,7 +35,7 @@ const update = () => chrome.storage.local.get({
   'mouseleave': true,
   'mouseout': true,
   'keyboard': true,
-  'blockedKeys': ['AltGraph'],
+  'blockedKeys': ['AltLeft', 'MetaLeft', 'Meta+Shift', 'Shift@Alt', 'Shift@Alt+Shift', 'Shift@none', 'Shift@Meta'],
   'blockedKeyStates': [],
   'blockedEvents': [],
   'mouseHumanize': 50,
@@ -98,7 +98,17 @@ const update = () => chrome.storage.local.get({
   port.dispatchEvent(new Event('fs'));
 });
 update();
-chrome.storage.onChanged.addListener(update);
+const INJECTED_KEYS = new Set([
+  'enabled', 'blur', 'focus', 'redirect', 'mouseleave', 'mouseout', 'keyboard',
+  'blockedKeys', 'blockedKeyStates', 'blockedEvents',
+  'mouseHumanize', 'mouseInterpolation', 'mouseStartSmoothness', 'mouseStopSmoothness',
+  'visibility', 'pointercapture', 'fullscreen', 'allSites', 'hosts', 'policies'
+]);
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName && areaName !== 'local') return;
+  if (changes && !Object.keys(changes).some(key => INJECTED_KEYS.has(key))) return;
+  update();
+});
 
 if (window.top === window) {
   chrome.runtime.sendMessage({

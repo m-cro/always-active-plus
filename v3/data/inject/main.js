@@ -320,6 +320,8 @@
   window.addEventListener('keydown', resetFocusReentry, true);
 
   /* mouse and pointer boundary events */
+  // Set when a family leaves the page. One return fires a whole run of over and
+  // enter events, so this stays set until the move that follows them (or a press).
   const reentry = {
     mouse: false,
     pointer: false
@@ -513,6 +515,42 @@
     path.points.push(point);
     buildMouseCurve(path);
   };
+  // Curve the path sideways through its midpoint. The curve may only touch
+  // elements the straight line touches too: a bulge past an element's edge would
+  // report a leave and an enter that the real cursor never made.
+  const bendMousePath = (path, end, bend) => {
+    const start = path.position;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const distance = Math.hypot(dx, dy);
+    const allowed = new Set([path.target]);
+    const visit = (from, to, callback) => {
+      const steps = Math.max(1, Math.ceil(distanceBetween(from, to) / 2));
+      for (let i = 0; i <= steps; i += 1) {
+        const target = document.elementFromPoint(
+          from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
+        if (target && callback(target) === false) return false;
+      }
+      return true;
+    };
+    if (bend !== 0 && distance >= 0.5) {
+      visit(start, end, target => { allowed.add(target); });
+      // Try the chosen side, then the other one, then gentler bends.
+      for (const scale of [1, -1, 0.5, -0.5, 0.25, -0.25]) {
+        const offset = Math.min(48, distance * 0.14) * bend * scale;
+        path.points = [start, {
+          x: (start.x + end.x) / 2 - dy / distance * offset,
+          y: (start.y + end.y) / 2 + dx / distance * offset
+        }, end];
+        buildMouseCurve(path);
+        if (path.curve.every((sample, i) => i === 0 ||
+            visit(path.curve[i - 1].point, sample.point, target => allowed.has(target)))) return;
+      }
+    }
+    path.points = [start];
+    path.curve = undefined;
+    appendMousePoint(path, end);
+  };
   const pointAlongMousePath = (path, distance) => {
     const samples = path.curve;
     for (let i = 1; i < samples.length; i += 1) {
@@ -546,7 +584,6 @@
     if (path.progress >= path.length) {
       if (gap > 0) moveMousePath(path, destination, true);
       stopMousePath();
-      reentry.mouse = false;
       return;
     }
 
@@ -591,8 +628,6 @@
     mouseExitPoint = undefined;
     mouseExitTarget = undefined;
     focusGap = undefined;
-    reentry.mouse = false;
-    reentry.pointer = false;
     if (!start || !Number.isFinite(start.x) || !Number.isFinite(start.y) ||
         !Number.isFinite(end.x) || !Number.isFinite(end.y) ||
         typeof document.elementFromPoint !== 'function' || typeof MouseEvent !== 'function') {
@@ -621,18 +656,9 @@
       speed: 0,
       lastTick: Date.now()
     };
-    if (path.humanize > 0) {
-      const dx = end.x - start.x;
-      const dy = end.y - start.y;
-      const distance = Math.hypot(dx, dy);
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const offset = Math.min(48, distance * 0.14) * path.humanize * (0.35 + Math.random() * 0.65);
-      path.points.push({
-        x: (start.x + end.x) / 2 - dy / (distance || 1) * offset * side,
-        y: (start.y + end.y) / 2 + dx / (distance || 1) * offset * side
-      });
-    }
-    appendMousePoint(path, end);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const bend = path.humanize * (0.35 + Math.random() * 0.65);
+    bendMousePath(path, end, side * bend);
     if (mouseSetting('mouseInterpolation') === 0) {
       moveMousePath(path, end, false);
     }
@@ -642,8 +668,8 @@
     }
   };
   const startPendingMousePath = e => {
-    if (port.dataset.enabled !== 'true' ||
-        mouseSetting('mouseInterpolation') === 0 ||
+    if (port.dataset.enabled !== 'true' || port.dataset.mouseleave === 'false' ||
+        port.dataset.mouseout === 'false' || mouseSetting('mouseInterpolation') === 0 ||
         !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return false;
     if (mousePath) {
       if (!mouseExitPoint && !focusGap) return false;
@@ -652,8 +678,6 @@
       mouseExitPoint = undefined;
       mouseExitTarget = undefined;
       focusGap = undefined;
-      reentry.mouse = false;
-      reentry.pointer = false;
       return true;
     }
     if (!mouseExitPoint && focusGap) {
@@ -671,12 +695,18 @@
     return Boolean(mousePath);
   };
 
+  // The generated path reports its own mouse transitions between elements, so
+  // the native ones that happen meanwhile would be duplicates.
+  const duplicatesMousePath = e => Boolean(mousePath) && e.isTrusted &&
+    e.type.startsWith('mouse') && port.dataset.enabled === 'true';
+
   const onleave = e => {
     if (port.dataset.enabled === 'true' && port.dataset.mouseleave !== 'false') {
       if (coveredCanvasExit(e)) return block(e);
       if (isPageExit(e)) {
         reentry[e.type.startsWith('pointer') ? 'pointer' : 'mouse'] = true;
       }
+      if (duplicatesMousePath(e)) return block(e);
       if (isPageExit(e) || e.target === document || e.target === window) {
         return block(e);
       }
@@ -691,6 +721,7 @@
       if (isPageExit(e)) {
         reentry[e.type.startsWith('pointer') ? 'pointer' : 'mouse'] = true;
       }
+      if (duplicatesMousePath(e)) return block(e);
       if (isPageExit(e) || e.target === document.documentElement || e.target === document.body) {
         return block(e);
       }
@@ -701,14 +732,13 @@
 
   const onenter = e => {
     const family = e.type.startsWith('pointer') ? 'pointer' : 'mouse';
-    if (startPendingMousePath(e)) return block(e);
+    if (startPendingMousePath(e) || duplicatesMousePath(e)) return block(e);
     if (
       port.dataset.enabled === 'true' &&
       port.dataset.mouseleave !== 'false' &&
       reentry[family] &&
       isPageExit(e)
     ) {
-      startPendingMousePath(e);
       return block(e);
     }
   };
@@ -717,14 +747,13 @@
 
   const onover = e => {
     const family = e.type.startsWith('pointer') ? 'pointer' : 'mouse';
-    if (startPendingMousePath(e)) return block(e);
+    if (startPendingMousePath(e) || duplicatesMousePath(e)) return block(e);
     if (
       port.dataset.enabled === 'true' &&
       port.dataset.mouseout !== 'false' &&
       reentry[family] &&
       isPageExit(e)
     ) {
-      startPendingMousePath(e);
       return block(e);
     }
   };
@@ -747,6 +776,7 @@
 
   window.addEventListener('mousemove', e => {
     if (syntheticMouseMove) return;
+    reentry.mouse = false;
     if (startPendingMousePath(e)) return block(e);
     lastRealMoveTime = Date.now();
     if (mousePath) {
@@ -762,10 +792,11 @@
     }
     rememberRealPoint(e);
     mouseExitPoint = undefined;
-    reentry.mouse = false;
   }, true);
   const onPointerMove = e => {
     if (syntheticPointerMove) return;
+    // Raw updates arrive before the enter events of the same return.
+    if (e.type === 'pointermove') reentry.pointer = false;
     if (startPendingMousePath(e)) return block(e);
     lastRealMoveTime = Date.now();
     if (mousePath) {
@@ -780,7 +811,6 @@
       return block(e);
     }
     rememberRealPoint(e);
-    reentry.pointer = false;
   };
   window.addEventListener('pointermove', onPointerMove, true);
   window.addEventListener('pointerrawupdate', onPointerMove, true);
@@ -804,6 +834,7 @@
     path.logicalTarget = undefined;
     moveMousePath(path, {x: e.clientX, y: e.clientY}, true);
     reentry.mouse = false;
+    reentry.pointer = false;
   };
   window.addEventListener('pointerdown', e => {
     if (e.pointerType === 'mouse' || !e.pointerType) snapMousePath(e);
@@ -811,42 +842,110 @@
   window.addEventListener('mousedown', snapMousePath, true);
 
   /* keyboard */
+  const MODIFIER_NAMES = ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'];
+  const MODIFIER_KEYS = ['alt', 'altgraph', 'control', 'meta', 'shift'];
+  const MODIFIER_ALIASES = {
+    alt: ['Alt', 'altKey'],
+    control: ['Control', 'ctrlKey'],
+    ctrl: ['Control', 'ctrlKey'],
+    meta: ['Meta', 'metaKey'],
+    shift: ['Shift', 'shiftKey'],
+    altgraph: ['AltGraph', 'altGraphKey']
+  };
+  const sameStringArray = (a, b) => {
+    const la = a.length;
+    if (la !== b.length) return false;
+    for (let i = 0; i < la; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  };
+  let cachedKeyStatesRaw;
+  let cachedKeyStates = [];
+  let cachedEventsRaw;
+  let cachedEvents = [];
+  let cachedBlockedKeysRaw;
+  let cachedBlockedKeys = new Set();
+  let cachedStateRules = [];
+  let cachedChordRules = [];
+  const syncKeyCaches = () => {
+    const keyStatesRaw = port.dataset.blockedKeyStates || '[]';
+    if (keyStatesRaw !== cachedKeyStatesRaw) {
+      cachedKeyStatesRaw = keyStatesRaw;
+      try {
+        cachedKeyStates = JSON.parse(keyStatesRaw);
+      }
+      catch (error) {
+        cachedKeyStates = [];
+      }
+    }
+    const eventsRaw = port.dataset.blockedEvents || '[]';
+    if (eventsRaw !== cachedEventsRaw) {
+      cachedEventsRaw = eventsRaw;
+      try {
+        cachedEvents = JSON.parse(eventsRaw);
+      }
+      catch (error) {
+        cachedEvents = [];
+      }
+    }
+    const blockedKeysRaw = port.dataset.blockedKeys || '';
+    if (blockedKeysRaw !== cachedBlockedKeysRaw) {
+      cachedBlockedKeysRaw = blockedKeysRaw;
+      const list = blockedKeysRaw.split('\n').filter(Boolean);
+      cachedBlockedKeys = new Set(list);
+      cachedStateRules = [];
+      cachedChordRules = [];
+      for (const key of list) {
+        if (key.includes('@')) {
+          const separator = key.lastIndexOf('@');
+          try {
+            const keyName = decodeURIComponent(key.slice(0, separator));
+            const state = key.slice(separator + 1);
+            const expected = state === 'none' ? [] : [...new Set(state.split('+').map(name => {
+              const trimmed = name.trim();
+              return trimmed === 'ctrl' ? 'control' : trimmed;
+            }))].sort();
+            cachedStateRules.push({keyName, expected});
+          }
+          catch (error) {}
+          continue;
+        }
+        const chord = key.toLowerCase().split('+').map(part => part.trim());
+        if ((chord.length > 1 && chord.every(part => MODIFIER_ALIASES[part])) ||
+            (chord.length === 1 && MODIFIER_ALIASES[chord[0]])) {
+          cachedChordRules.push(chord);
+        }
+      }
+    }
+  };
   const shouldBlockKey = e => {
+    syncKeyCaches();
+    const keyStr = String(e.key);
+    const keyLower = keyStr.toLowerCase();
     try {
-      const modifiers = ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift']
-        .filter(name => e.getModifierState?.(name));
-      const blockedKeyStates = JSON.parse(port.dataset.blockedKeyStates || '[]');
-      if (blockedKeyStates.some(rule => rule.key === String(e.key) &&
-          JSON.stringify(rule.modifiers || []) === JSON.stringify(modifiers))) {
+      const modifiers = MODIFIER_NAMES.filter(name => e.getModifierState?.(name));
+      if (cachedKeyStates.some(rule => rule.key === keyStr &&
+          sameStringArray(rule.modifiers || [], modifiers))) {
         return true;
       }
-      const blockedEvents = JSON.parse(port.dataset.blockedEvents || '[]');
-      if (blockedEvents.some(event => event.type === e.type &&
-          event.key === String(e.key) &&
+      if (cachedEvents.some(event => event.type === e.type &&
+          event.key === keyStr &&
           event.code === String(e.code) &&
           Number(event.keyCode) === Number(e.keyCode) &&
           Number(event.location || 0) === Number(e.location || 0) &&
-          JSON.stringify(event.modifiers || []) === JSON.stringify(modifiers))) {
+          sameStringArray(event.modifiers || [], modifiers))) {
         return true;
       }
     }
     catch (error) {}
-    const keys = new Set((port.dataset.blockedKeys || '').split('\n').filter(Boolean));
-    if (keys.has(String(e.key).toLowerCase()) ||
-        keys.has(String(e.code).toLowerCase()) ||
-        keys.has(String(e.keyCode))) {
+    if (cachedBlockedKeys.has(keyLower) ||
+        cachedBlockedKeys.has(String(e.code).toLowerCase()) ||
+        cachedBlockedKeys.has(String(e.keyCode))) {
       return true;
     }
-    const modifiers = {
-      alt: ['Alt', 'altKey'],
-      control: ['Control', 'ctrlKey'],
-      ctrl: ['Control', 'ctrlKey'],
-      meta: ['Meta', 'metaKey'],
-      shift: ['Shift', 'shiftKey'],
-      altgraph: ['AltGraph', 'altGraphKey']
-    };
     const hasModifier = name => {
-      const modifier = modifiers[name];
+      const modifier = MODIFIER_ALIASES[name];
       if (!modifier) return false;
       try {
         if (e.getModifierState && e.getModifierState(modifier[0])) return true;
@@ -854,29 +953,17 @@
       catch (error) {}
       return Boolean(e[modifier[1]]);
     };
-    for (const key of keys) {
-      if (key.includes('@')) {
-        const separator = key.lastIndexOf('@');
-        try {
-          const keyName = decodeURIComponent(key.slice(0, separator));
-          const state = key.slice(separator + 1);
-          const expected = state === 'none' ? [] : [...new Set(state.split('+').map(name => name.trim() === 'ctrl' ? 'control' : name.trim()))].sort();
-          const active = ['alt', 'altgraph', 'control', 'meta', 'shift'].filter(hasModifier).sort();
-          if (keyName === String(e.key).toLowerCase() && JSON.stringify(expected) === JSON.stringify(active)) return true;
-        }
-        catch (error) {}
-        continue;
-      }
-      const chord = key.toLowerCase().split('+').map(part => part.trim());
-      if (chord.length > 1 && chord.every(part => modifiers[part]) && chord.every(hasModifier)) {
-        return true;
-      }
-      if (chord.length === 1 && modifiers[chord[0]] && hasModifier(chord[0])) {
-        return true;
+    if (cachedStateRules.length > 0) {
+      const active = MODIFIER_KEYS.filter(hasModifier);
+      for (const rule of cachedStateRules) {
+        if (rule.keyName === keyLower && sameStringArray(rule.expected, active)) return true;
       }
     }
+    for (const chord of cachedChordRules) {
+      if (chord.every(hasModifier)) return true;
+    }
     try {
-      return keys.has('altgraph') && e.getModifierState('AltGraph');
+      return cachedBlockedKeys.has('altgraph') && e.getModifierState('AltGraph');
     }
     catch (error) {
       return false;

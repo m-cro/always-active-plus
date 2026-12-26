@@ -196,22 +196,33 @@ const getSiteState = async url => {
 };
 
 const toggleSite = async (tabId, url) => {
-  const current = await getSiteState(url);
-  if (!current.available) return {ok: false, message: 'This page cannot be controlled.'};
-  if (!current.globallyEnabled) {
+  let host;
+  try {
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return {ok: false, message: 'This page cannot be controlled.'};
+    }
+    host = parsed.hostname;
+  }
+  catch (error) {
+    return {ok: false, message: 'This page cannot be controlled.'};
+  }
+  const prefs = normalizeSitePrefs(await readSitePrefs());
+  if (!prefs.enabled) {
     return {ok: false, message: 'The extension is paused globally.'};
   }
 
-  const prefs = normalizeSitePrefs(await readSitePrefs());
-  const shouldAddHost = current.enabled === current.allSites;
-  const hosts = shouldAddHost ? [...prefs.hosts, current.host] :
-    prefs.hosts.filter(rule => !hostMatches(current.host, rule));
+  const listed = prefs.hosts.some(rule => hostMatches(host, rule));
+  const currentEnabled = prefs.allSites ? !listed : listed;
+  const shouldAddHost = currentEnabled === prefs.allSites;
+  const hosts = shouldAddHost ? [...prefs.hosts, host] :
+    prefs.hosts.filter(rule => !hostMatches(host, rule));
 
   const error = await validate(hosts);
   if (error) return {ok: false, message: error};
 
   await new Promise(resolve => chrome.storage.local.set({allSites: prefs.allSites, hosts}, resolve));
-  const enabled = !current.enabled;
+  const enabled = !currentEnabled;
   try {
     await applyToOpenTab(tabId, enabled);
   }
@@ -224,8 +235,8 @@ const toggleSite = async (tabId, url) => {
   return {
     ok: true,
     enabled,
-    host: current.host,
-    allSites: current.allSites,
+    host,
+    allSites: prefs.allSites,
     ruleCount: hosts.length
   };
 };

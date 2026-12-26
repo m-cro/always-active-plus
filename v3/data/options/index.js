@@ -59,7 +59,7 @@ chrome.storage.local.get({
   'mouseleave': true,
   'mouseout': true,
   'keyboard': true,
-  'blockedKeys': ['AltGraph'],
+  'blockedKeys': ['AltLeft', 'MetaLeft', 'Meta+Shift', 'Shift@Alt', 'Shift@Alt+Shift', 'Shift@none', 'Shift@Meta'],
   'blockedKeyStates': [],
   'mouseHumanize': 50,
   'mouseInterpolation': 0.35,

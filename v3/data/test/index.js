@@ -25,7 +25,7 @@ const showMode = enabled => {
 const setPreferences = prefs => {
   const booleanPrefs = ['blur', 'focus', 'keyboard', 'mouseleave', 'mouseout', 'pointercapture', 'redirect', 'visibility'];
   for (const name of booleanPrefs) port.dataset[name] = String(prefs[name] !== false);
-  port.dataset.blockedKeys = (Array.isArray(prefs.blockedKeys) ? prefs.blockedKeys : ['AltGraph'])
+  port.dataset.blockedKeys = (Array.isArray(prefs.blockedKeys) ? prefs.blockedKeys : ['AltLeft', 'MetaLeft', 'Meta+Shift', 'Shift@Alt', 'Shift@Alt+Shift', 'Shift@none', 'Shift@Meta'])
     .map(key => String(key).trim().toLowerCase()).filter(Boolean).join('\n');
   port.dataset.blockedEvents = JSON.stringify(Array.isArray(prefs.blockedEvents) ? prefs.blockedEvents : []);
   port.dataset.blockedKeyStates = JSON.stringify(Array.isArray(prefs.blockedKeyStates) ? prefs.blockedKeyStates : []);
@@ -42,7 +42,7 @@ chrome.storage.local.get({
   blur: true,
   focus: true,
   keyboard: true,
-  blockedKeys: ['AltGraph'],
+  blockedKeys: ['AltLeft', 'MetaLeft', 'Meta+Shift', 'Shift@Alt', 'Shift@Alt+Shift', 'Shift@none', 'Shift@Meta'],
   blockedKeyStates: [],
   blockedEvents: [],
   mouseHumanize: 50,
